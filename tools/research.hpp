@@ -1,9 +1,9 @@
 // Copyright (c) 2026 QuanuX
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
+#include "provider_path.hpp"
 #include <blake3.h>
 #include <charconv>
-#include <fstream>
 #include <hivedb/closed_snapshot.hpp>
 #include <iostream>
 #include <map>
@@ -37,13 +37,11 @@ inline std::string digest(Text data) {
   return hex(d);
 }
 inline std::string read_manifest(const std::filesystem::path &path) {
-  check(std::filesystem::is_regular_file(std::filesystem::symlink_status(path)),
-        "expected a regular manifest");
-  std::ifstream in(path, std::ios::binary);
-  std::array<char, 8193> bytes{};
-  in.read(bytes.data(), bytes.size());
-  check(in.eof() && !in.bad() && in.gcount() > 0 && in.gcount() <= 8192, "invalid manifest size");
-  return {bytes.data(), static_cast<std::size_t>(in.gcount())};
+  using plugins::runtime_detail::CheckedFile;
+  CheckedFile in(path, CheckedFile::Purpose::study);
+  std::string bytes;
+  in.read_once([&](const char *data, std::size_t n) { bytes.append(data, n); });
+  return bytes;
 }
 inline U frontier(const Snapshot &s) { return s.rows().empty() ? 0 : s.rows().back().arrival_seq; }
 inline Snapshot ticks(const std::filesystem::path &path, const OpenOptions &pins) {
@@ -72,7 +70,8 @@ inline bool token(Text s) {
 }
 struct Study {
   Params query;
-  std::string events, indexed;
+  std::string events;
+  std::filesystem::path indexed;
   std::string dependencies;
   std::optional<Digest> expected_module;
 };
@@ -89,15 +88,18 @@ template <class Run> int run(int argc, char **argv, Text operation, Run execute)
   OpenOptions pins;
   bool emit = false;
   std::string replay;
-  for (int i = 2; i < argc; ++i) {
-    Text k = argv[i];
+  std::span<char *> args(argv + 2, static_cast<std::size_t>(argc - 2));
+  while (!args.empty()) {
+    Text k = args.front();
+    args = args.subspan(1);
     if (k == "--manifest") {
       check(!emit, "repeated --manifest");
       emit = true;
       continue;
     }
-    check(++i < argc, "missing option value");
-    Text v = argv[i];
+    check(!args.empty(), "missing option value");
+    Text v = args.front();
+    args = args.subspan(1);
     check(!v.empty(), "empty option");
     if (k == "--root") {
       check(!pins.expected_root, "duplicate root");
@@ -114,7 +116,7 @@ template <class Run> int run(int argc, char **argv, Text operation, Run execute)
       study.events = v;
     } else if (operation == "explain" && k == "--indexed") {
       check(study.indexed.empty(), "duplicate module");
-      study.indexed = v;
+      study.indexed = paths::module("indexed", std::filesystem::path(v));
     } else
       add_param(study.query, k, v);
   }
@@ -126,8 +128,10 @@ template <class Run> int run(int argc, char **argv, Text operation, Run execute)
           "incompatible study or extra query");
     std::istringstream input(replay);
     for (std::string line; std::getline(input, line);) {
-      if (line.starts_with("module_blake3="))
+      if (line.starts_with("module_blake3=")) {
+        check(!study.expected_module, "duplicate module digest");
         study.expected_module = parse_digest(Text(line).substr(sizeof("module_blake3=") - 1));
+      }
       if (!line.starts_with("arg="))
         continue;
       const auto split = line.find(' ', 4);

@@ -33,6 +33,12 @@ runtime.reset(HIVEDB_AS_OF_V1, generation);
 
 Use generation zero only to add an absent capability. Reset restores the built-in as-of provider or removes a plugin-only capability. Native modules execute inside the caller. Admit only trusted files and explicit paths.
 
+## Choosing trusted modules
+
+When building the current research tools, install native modules alongside the runtime or in the corresponding sibling plugin prefix. To admit a custom directory at build time, pass `-DHIVEDB_RESEARCH_MODULE_DIR=/absolute/trusted/directory` to CMake. The tools resolve the installed provider for each capability. The metadata flag `--prefix` cannot authorize executable code.
+
+On POSIX, keep the module and its directories under the current account or root, without group or world write permission. Install regular files with a single hard link. Avoid symlinks and parent traversal. For replay, the runtime compares the recorded digest with the selected module before running its initializer. The embedding C++ host remains responsible for choosing trusted modules and their dependencies.
+
 ## Rolling install
 
 This selection builds **HiveDBRuntime 0.2.0** in the HiveDB rolling distribution. The RC4 bundle pairs the 0.2.0 extensions with the 0.1.0 native SDK. On Linux or macOS, provide CMake 3.31+, a C++26 toolchain and the [prerequisites below](#build-from-source).

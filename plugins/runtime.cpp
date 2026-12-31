@@ -45,8 +45,8 @@ std::string_view label(const char (&name)[64]) {
   return s;
 }
 
-static const Descriptor &query(const Module &module, const fs::path &path) {
-  auto entry = module.symbol<hivedb_plugin_entry_v1>(path, "hivedb_plugin_query_v1");
+static const Descriptor &query(const PinnedModule &module) {
+  auto entry = module.symbol<hivedb_plugin_entry_v1>("hivedb_plugin_query_v1");
   const Descriptor *descriptor = nullptr;
   try {
     descriptor = entry();
@@ -120,7 +120,7 @@ struct Binding {
   std::shared_ptr<const Image> image;
   std::shared_ptr<const Input> borrowed;
   Provider info{std::string(asof_id), "native", 0, sizeof(AsOfQuery), sizeof(Tick), true};
-  std::unique_ptr<Module> module;
+  std::unique_ptr<PinnedModule> module;
   Descriptor api{};
   void *context = nullptr;
 
@@ -219,9 +219,9 @@ struct Binding {
   }
 
   void prepare(const fs::path &path, std::string_view capability,
-               const std::shared_ptr<const Binding> &previous) {
-    module = std::make_unique<Module>(path);
-    api = query(*module, path);
+               const std::shared_ptr<const Binding> &previous, const std::optional<Digest> &pin) {
+    module = std::make_unique<PinnedModule>(path, pin);
+    api = query(*module);
     require(label(api.capability) == capability && label(api.provider) != "native" &&
                 (api.formats & image->snapshot.version()) != 0,
             Errc::unsupported_feature, "wrong capability, reserved name or unsupported format");
@@ -338,6 +338,14 @@ std::vector<Provider> Runtime::providers() const {
   return providers;
 }
 U Runtime::activate(std::string_view capability, const fs::path &path, U expected) {
+  return activate_impl(capability, path, expected, {});
+}
+U Runtime::activate_pinned(std::string_view capability, const fs::path &path, U expected,
+                           const Digest &pin) {
+  return activate_impl(capability, path, expected, pin);
+}
+U Runtime::activate_impl(std::string_view capability, const fs::path &path, U expected,
+                         const std::optional<Digest> &pin) {
   require(identifier(capability), Errc::invalid_input, "invalid capability identifier");
   std::shared_ptr<const Binding> previous;
   {
@@ -345,7 +353,7 @@ U Runtime::activate(std::string_view capability, const fs::path &path, U expecte
     previous = registry_->current(capability, expected);
   }
   auto candidate = std::make_shared<Binding>(registry_->image);
-  candidate->prepare(path, capability, previous);
+  candidate->prepare(path, capability, previous, pin);
   return registry_->publish(capability, expected, std::move(candidate));
 }
 U Runtime::reset(std::string_view capability, U expected) {

@@ -49,11 +49,17 @@ public:
   // The native as-of implementation is installed at construction.
   std::uint64_t activate(std::string_view capability, const std::filesystem::path &absolute_module,
                          std::uint64_t expected_generation);
+  // Verify the selected module's exact bytes before any initializer runs.
+  std::uint64_t activate_pinned(std::string_view capability,
+                                const std::filesystem::path &absolute_module,
+                                std::uint64_t expected_generation, const Digest &expected_module);
   // Restore native as-of or remove a plugin-only capability. Returns the new
   // generation, or zero for a removed capability.
   std::uint64_t reset(std::string_view capability, std::uint64_t expected_generation);
 
 private:
+  std::uint64_t activate_impl(std::string_view, const std::filesystem::path &, std::uint64_t,
+                              const std::optional<Digest> &);
   std::unique_ptr<runtime_detail::Registry> registry_;
 };
 } // namespace hivedb::plugins

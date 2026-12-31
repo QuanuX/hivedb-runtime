@@ -1,7 +1,15 @@
 # Copyright (c) 2026 QuanuX
 # SPDX-License-Identifier: AGPL-3.0-only
+set(HIVEDB_RESEARCH_MODULE_DIR "" CACHE PATH
+    "Additional trusted absolute directory containing the research CLI's native modules")
+if(HIVEDB_RESEARCH_MODULE_DIR AND NOT IS_ABSOLUTE "${HIVEDB_RESEARCH_MODULE_DIR}")
+    message(FATAL_ERROR "Use an absolute trusted HiveDB research module directory")
+endif()
 foreach(tool IN ITEMS explain analogues doctor)
     add_executable(hive-${tool} tools/${tool}.cpp)
+    target_compile_definitions(hive-${tool} PRIVATE
+        HIVEDB_RESEARCH_MODULE_DIR="${HIVEDB_RESEARCH_MODULE_DIR}"
+        HIVEDB_RESEARCH_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}")
     target_link_libraries(hive-${tool} PRIVATE HiveDB::runtime)
     target_include_directories(hive-${tool} PRIVATE third_party/blake3)
     install(TARGETS hive-${tool} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

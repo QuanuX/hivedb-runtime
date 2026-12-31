@@ -10,11 +10,11 @@ namespace {
 using namespace research;
 using namespace hivedb::plugins;
 namespace fs = std::filesystem;
-const std::map<std::string, Text> capabilities{{"--indexed", HIVEDB_AS_OF_V1},
-                                               {"--geometry", HIVEDB_NEAREST_VALUES_V1},
-                                               {"--ohlc", HIVEDB_OHLC_V1},
-                                               {"--admission", HIVEDB_ADMISSION_V1},
-                                               {"--dispatch", HIVEDB_DISPATCH_V1}};
+struct Probe {
+  Text flag, component, capability;
+  bool policy;
+  std::optional<fs::path> module{};
+};
 constexpr Text packages[] = {"HiveDB",
                              "HiveDBPlugins",
                              "HiveDBPluginApi",
@@ -47,8 +47,8 @@ void inventory(const fs::path &prefix, std::set<Text> &found) {
 
 std::string writer(const fs::path &path, Text cap) {
   using namespace runtime_detail;
-  Module m(path);
-  auto query = m.symbol<hivedb_write_entry_v1>(path, "hivedb_write_query_v1");
+  PinnedModule m(path);
+  auto query = m.symbol<hivedb_write_entry_v1>("hivedb_write_query_v1");
   auto d = query();
   check(d && d->size == sizeof(*d) && d->abi == HIVEDB_WRITE_ABI_V1 &&
             d->core == HIVEDB_PLUGIN_CORE_V010 && d->format == HIVEDB_PLUGIN_D02 &&
@@ -94,12 +94,22 @@ int main(int argc, char **argv) try {
     std::cout
         << "hive-doctor FILE [--prefix DIR]... [--file-id ID] [--root HEX] "
            "[--indexed PATH] [--ohlc PATH] [--geometry PATH] [--admission PATH] [--dispatch PATH]\n"
-           "Pass only trusted, absolute module paths. All probes run in this process.\n";
+           "Use installed module paths or a trusted directory configured with "
+           "HIVEDB_RESEARCH_MODULE_DIR. --prefix only inspects metadata.\n"
+           "All probes run in this process.\n";
     return 0;
   }
   check(argc >= 2, "expected capture file");
   std::set<Text> found;
-  Params modules;
+  // Preserve the stable output order while binding each untrusted flag to
+  // exactly one expected module filename before any native code can execute.
+  Probe probes[] = {
+      {"--admission", "ordered_ingress", HIVEDB_ADMISSION_V1, true},
+      {"--dispatch", "parallel", HIVEDB_DISPATCH_V1, true},
+      {"--geometry", "geometry", HIVEDB_NEAREST_VALUES_V1, false},
+      {"--indexed", "indexed", HIVEDB_AS_OF_V1, false},
+      {"--ohlc", "ohlc", HIVEDB_OHLC_V1, false},
+  };
   OpenOptions pins;
   for (int i = 2; i < argc; i += 2) {
     check(i + 1 < argc, "missing option value");
@@ -111,9 +121,12 @@ int main(int argc, char **argv) try {
       pins.expected_root = parse_digest(v);
     else if (k == "--file-id" && !pins.expected_file_id)
       pins.expected_file_id = number<U>(v);
-    else
-      check(capabilities.contains(k) && modules.emplace(k, v).second,
-            "conflicting or unknown selection");
+    else {
+      auto probe = std::find_if(std::begin(probes), std::end(probes),
+                                [&](const Probe &p) { return p.flag == k; });
+      check(probe != std::end(probes) && !probe->module, "conflicting or unknown selection");
+      probe->module = paths::module(probe->component, v);
+    }
   }
   if (found.contains("HiveDBPlugins"))
     check(found.size() == 1 + found.count("HiveDB"),
@@ -133,11 +146,13 @@ int main(int argc, char **argv) try {
   }
   out << R"(],"probes":[)";
   comma = false;
-  for (const auto &[key, path] : modules) {
-    Text cap = capabilities.at(key);
-    bool policy = cap == HIVEDB_ADMISSION_V1 || cap == HIVEDB_DISPATCH_V1;
+  for (const auto &probe : probes) {
+    if (!probe.module)
+      continue;
+    const Text cap = probe.capability;
+    const bool policy = probe.policy;
     check(!policy || s.version() == 2, "writer policy requires D02");
-    auto name = policy ? writer(path, cap) : reader(host, s, path, cap);
+    auto name = policy ? writer(*probe.module, cap) : reader(host, s, *probe.module, cap);
     if (comma)
       out << ',';
     comma = true;

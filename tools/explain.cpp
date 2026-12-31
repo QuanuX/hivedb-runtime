@@ -185,19 +185,8 @@ std::string lineage(const Snapshot &s, Study &study, Request &q) {
 }
 
 Digest module_hash(const std::filesystem::path &path) {
-  check(path.is_absolute() &&
-            std::filesystem::is_regular_file(std::filesystem::symlink_status(path)),
-        "expected trusted absolute module path");
-  std::ifstream f(path, std::ios::binary);
-  blake3_hasher h;
-  blake3_hasher_init(&h);
-  std::array<char, 65536> buffer;
-  while (f.read(buffer.data(), buffer.size()) || f.gcount())
-    blake3_hasher_update(&h, buffer.data(), static_cast<std::size_t>(f.gcount()));
-  check(f.eof() && !f.bad(), "could not hash module");
-  Digest hash;
-  blake3_hasher_finalize(&h, hash.data(), hash.size());
-  return hash;
+  using plugins::runtime_detail::CheckedFile;
+  return CheckedFile(path, CheckedFile::Purpose::module).module_digest();
 }
 int explain(const Snapshot &s, Study &study, std::ostream &out) {
   Request q;
@@ -224,10 +213,9 @@ int explain(const Snapshot &s, Study &study, std::ostream &out) {
   auto after = s.as_of(*q.exchange, end);
   std::string provider = "native";
   if (!study.indexed.empty()) {
-    const auto hash = module_hash(study.indexed);
-    check(!study.expected_module || hash == *study.expected_module, "module differs from study");
+    const auto hash = study.expected_module ? *study.expected_module : module_hash(study.indexed);
     plugins::Runtime runtime(s);
-    runtime.activate(HIVEDB_AS_OF_V1, study.indexed, 1);
+    runtime.activate_pinned(HIVEDB_AS_OF_V1, study.indexed, 1, hash);
     const auto lease = runtime.acquire(HIVEDB_AS_OF_V1);
     provider = lease.info().name;
     check(lease.as_of(*q.exchange, *q.known) == before && lease.as_of(*q.exchange, end) == after,
@@ -263,7 +251,9 @@ int main(int argc, char **argv) {
     std::cout
         << "hive-explain FILE [--known-through SEQ --exchange-ns NS] [--decision ID --events DIR] "
            "[--file-id ID] [--root HEX] [--indexed ABSOLUTE_MODULE] [--manifest | --replay "
-           "STUDY]\n";
+           "STUDY]\n"
+           "Use the installed hivedb_indexed module or a trusted location configured with "
+           "HIVEDB_RESEARCH_MODULE_DIR. Study paths must not traverse parents or links.\n";
     return 0;
   }
   return research::run(argc, argv, "explain", explain);
